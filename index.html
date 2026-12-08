@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Christmas wishes</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%231e5c3a' d='M8 1l5 6h-2l4 5H9v3H7v-3H1l4-5H3z'/%3E%3C/svg%3E">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #faf6ef; --fg: #1f2a24; --dim: #6b736d; --line: #ddd6c8; --green: #1e5c3a; --red: #a8322a; --on-green: #fff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #131715; --fg: #e9e5dc; --dim: #98a09a; --line: #2e3531; --green: #7fc79b; --red: #e8857c; --on-green: #131715; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 1rem/1.5 system-ui, sans-serif; }
+  main { max-width: 34rem; margin: 0 auto; padding: 2rem 1.25rem 5rem; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem 1rem; }
+  h1 { margin: 0; font: 600 1.75rem/1.2 Georgia, serif; color: var(--red); }
+  h2 { margin: 2.25rem 0 .5rem; padding-bottom: .35rem; border-bottom: 1px solid var(--line); font-size: 1.05rem; color: var(--green); }
+  p { margin: .5rem 0; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: .35rem 0; }
+  a { color: var(--green); overflow-wrap: anywhere; }
+  small { display: block; margin-left: 1.75rem; }
+  .dim, small, #who { color: var(--dim); font-size: .9rem; }
+  #login { margin-top: 2.5rem; }
+  #oops { color: var(--red); }
+
+  .row, #mine li { display: flex; gap: .5rem; }
+  input:not([type=checkbox]) {
+    flex: 1; min-width: 0; padding: .5rem .65rem; border: 1px solid var(--line); border-radius: .4rem;
+    background: transparent; color: inherit; font: inherit;
+  }
+  input:focus-visible, button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+  button { padding: .5rem .9rem; border: 0; border-radius: .4rem; background: var(--green); color: var(--on-green); font: inherit; cursor: pointer; }
+  button.quiet { padding: .25rem .5rem; background: none; color: var(--dim); }
+  #mine button { padding: .25rem .75rem; font-size: 1.4rem; line-height: 1; }
+  #out { text-decoration: underline; }
+
+  li label { display: flex; gap: .65rem; align-items: baseline; cursor: pointer; }
+  input[type=checkbox] { flex: none; width: 1.1rem; height: 1.1rem; margin: 0; translate: 0 .15rem; accent-color: var(--green); }
+  .taken span { color: var(--dim); text-decoration: line-through; }
+
+  #note {
+    position: fixed; left: 50%; bottom: 1rem; translate: -50%; width: max-content; max-width: calc(100% - 2rem);
+    margin: 0; padding: .6rem 1rem; border-radius: .4rem; background: var(--fg); color: var(--bg);
+  }
+  #note:empty { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Christmas wishes</h1>
+    <p id="who" hidden><span id="hi"></span> <button id="out" class="quiet" type="button">Not you?</button></p>
+  </header>
+
+  <form id="login" hidden>
+    <label for="name">What's your name?</label>
+    <p class="row">
+      <input id="name" autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus>
+      <button>Enter</button>
+    </p>
+    <p id="oops" role="alert"></p>
+  </form>
+
+  <div id="app" hidden>
+    <section>
+      <h2>Your wishes</h2>
+      <p class="dim">Everyone else can see these and tick them off. You won't see what has been ticked.</p>
+      <ul id="mine"></ul>
+      <form id="add" class="row">
+        <input id="new" placeholder="Add a wish" maxlength="500" aria-label="New wish">
+        <button>Add</button>
+      </form>
+    </section>
+    <div id="others"></div>
+  </div>
+  <p id="note" role="status"></p>
+</main>
+
+<script>
+const API = 'https://firestore.googleapis.com/v1/';
+const ROOT = 'projects/xmas-wishes-5a19be/databases/(default)/documents';
+
+const $ = id => document.getElementById(id);
+const el = (tag, props, ...kids) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+};
+const cap = s => s[0].toUpperCase() + s.slice(1);
+
+let me, key, members, theirs, noteTimer;
+
+function note(text) {
+  $('note').textContent = text;
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => { $('note').textContent = ''; }, 6000);
+}
+
+async function call(method, path, body) {
+  const res = await fetch(API + path, {
+    method,
+    headers: body && { 'Content-Type': 'application/json' },
+    body: body && JSON.stringify(body),
+  });
+  if (!res.ok) throw Object.assign(new Error(`${method} ${res.status}`), { status: res.status });
+  return res.json();
+}
+
+// Runs a user action; any failure it does not handle itself is a connection problem.
+async function guard(action) {
+  try {
+    await action();
+  } catch (e) {
+    console.error(e);
+    note('Could not reach the list. Check your connection and try again.');
+  }
+}
+
+const wish = ({ name, updateTime, fields = {} }) => ({
+  name,
+  time: updateTime,
+  owner: fields.owner?.stringValue,
+  text: fields.text?.stringValue ?? '',
+  created: fields.created?.timestampValue,
+  by: fields.by?.stringValue, // who ticked it off
+  gone: fields.gone?.booleanValue, // removed by its owner
+});
+
+// Wishes whose owner is (`EQUAL`) or is not (`NOT_EQUAL`) the current user, oldest first.
+// `select` limits which fields the server returns.
+async function query(op, select) {
+  const rows = await call('POST', `${ROOT}/families/${key}:runQuery`, {
+    structuredQuery: {
+      from: [{ collectionId: 'wishes' }],
+      where: { fieldFilter: { field: { fieldPath: 'owner' }, op, value: { stringValue: me } } },
+      select: select && { fields: select.map(fieldPath => ({ fieldPath })) },
+    },
+  });
+  return rows.filter(r => r.document).map(r => wish(r.document)).sort((a, b) => (a.created < b.created ? -1 : 1));
+}
+
+// Sets one field of a wish (or clears it when `value` is falsy) and leaves the others alone.
+const patch = (w, field, value, precondition = 'exists=true') =>
+  call('PATCH', `${w.name}?updateMask.fieldPaths=${field}&mask.fieldPaths=${field}&currentDocument.${precondition}`, {
+    fields: value ? { [field]: value } : {},
+  });
+
+function link(href) {
+  const a = el('a', { href, target: '_blank', rel: 'noopener' });
+  a.textContent = a.hostname.replace(/^www\./, '') || href;
+  return a;
+}
+const linkify = text => text.split(/(https?:\/\/\S+)/).map((part, i) => (i % 2 ? link(part) : part));
+
+function ownRow(w) {
+  const input = el('input', { value: w.text, maxLength: 500, ariaLabel: 'Wish' });
+  input.onkeydown = e => { if (e.key === 'Enter') input.blur(); };
+  input.onchange = () => guard(async () => {
+    const text = input.value.trim();
+    if (text && text !== w.text) {
+      await patch(w, 'text', { stringValue: text });
+      w.text = text;
+    }
+    input.value = w.text;
+  });
+  const remove = el('button', { type: 'button', className: 'quiet', textContent: '\u00d7', title: 'Remove', ariaLabel: 'Remove' });
+  const li = el('li', {}, input, remove);
+  // Flagged rather than deleted: the owner cannot know whether someone has already ticked it off.
+  remove.onclick = () => confirm(`Remove "${w.text}"?`) && guard(async () => {
+    await patch(w, 'gone', { booleanValue: true });
+    li.remove();
+  });
+  return li;
+}
+
+function theirRow(w) {
+  const box = el('input', { type: 'checkbox', checked: !!w.by, disabled: !!w.by && w.by !== me });
+  box.onchange = () => guard(async () => {
+    box.disabled = true;
+    try {
+      // Fails if the wish changed since it was loaded, so two people cannot both tick it.
+      const doc = await patch(w, 'by', box.checked && { stringValue: me }, `updateTime=${encodeURIComponent(w.time)}`);
+      w.by = box.checked ? me : undefined;
+      w.time = doc.updateTime;
+      renderOthers();
+    } catch (e) {
+      if (!e.status) {
+        box.checked = !box.checked;
+        box.disabled = false;
+        throw e;
+      }
+      await refreshOthers();
+      note('That wish changed just now, so the lists were refreshed.');
+    }
+  });
+  const li = el('li', { className: w.by ? 'taken' : '' }, el('label', {}, box, el('span', {}, ...linkify(w.text))));
+  if (w.by) {
+    const who = w.by === me ? 'you' : cap(w.by);
+    li.append(el('small', { textContent: `Taken by ${who}${w.gone ? `. ${cap(w.owner)} has since removed it.` : ''}` }));
+  }
+  return li;
+}
+
+function renderOthers() {
+  $('others').replaceChildren(...members.map(m => {
+    // A removed wish stays visible only to whoever already ticked it off.
+    const rows = theirs.filter(w => w.owner === m && (!w.gone || w.by === me)).map(theirRow);
+    return el('section', {}, el('h2', { textContent: cap(m) }),
+      rows.length ? el('ul', {}, ...rows) : el('p', { className: 'dim', textContent: 'No wishes yet.' }));
+  }));
+}
+
+async function refreshOthers() {
+  theirs = await query('NOT_EQUAL');
+  renderOthers();
+}
+
+function show(loggedIn) {
+  $('login').hidden = loggedIn;
+  $('app').hidden = $('who').hidden = !loggedIn;
+}
+
+async function start() {
+  ({ me, key } = JSON.parse(localStorage.xmas));
+  const [family, mine, others] = await Promise.all([
+    call('GET', `${ROOT}/families/${key}`),
+    // Own wishes are fetched without `by`, so ticks never reach the owner's browser.
+    query('EQUAL', ['text', 'created', 'gone']),
+    query('NOT_EQUAL'),
+  ]);
+  members = family.fields.members.arrayValue.values.map(v => v.stringValue).filter(m => m !== me);
+  theirs = others;
+  $('hi').textContent = `Hi, ${cap(me)}.`;
+  $('mine').replaceChildren(...mine.filter(w => !w.gone).map(ownRow));
+  renderOthers();
+  show(true);
+}
+
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  const name = $('name').value.trim().toLowerCase();
+  try {
+    const doc = await call('GET', `${ROOT}/login/${encodeURIComponent(name)}`);
+    localStorage.xmas = JSON.stringify({ me: name, key: doc.fields.key.stringValue });
+    await start();
+  } catch (err) {
+    $('oops').textContent = [400, 403, 404].includes(err.status)
+      ? "That name isn't on the list."
+      : 'Could not reach the list. Try again in a moment.';
+  }
+};
+
+$('add').onsubmit = e => {
+  e.preventDefault();
+  const input = $('new');
+  const text = input.value.trim();
+  if (text) guard(async () => {
+    input.value = '';
+    try {
+      const doc = await call('POST', `${ROOT}/families/${key}/wishes`, {
+        fields: { owner: { stringValue: me }, text: { stringValue: text }, created: { timestampValue: new Date().toISOString() } },
+      });
+      $('mine').append(ownRow(wish(doc)));
+    } catch (err) {
+      input.value ||= text;
+      throw err;
+    }
+  });
+};
+
+$('out').onclick = () => {
+  delete localStorage.xmas;
+  location.reload();
+};
+
+// Other people's lists change behind your back; pick that up when returning to the tab.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !$('app').hidden) guard(refreshOthers);
+});
+
+if (localStorage.xmas) {
+  start().catch(() => {
+    delete localStorage.xmas;
+    show(false);
+  });
+} else {
+  show(false);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // A login document can be fetched by its exact ID (a family member's
+    // name) but the collection cannot be listed, so names stay private.
+    match /login/{name} {
+      allow get: if true;
+    }
+    // The family ID is a random key held only in login documents. Nothing
+    // below it is reachable without first fetching a login document.
+    match /families/{key} {
+      allow get: if true;
+      match /wishes/{wish} {
+        allow read, write: if true;
+      }
+    }
+  }
+}
