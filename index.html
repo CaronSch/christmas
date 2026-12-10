@@ -102,15 +102,17 @@
   #lights i {
     position: relative; width: .8rem; height: 1.2rem; margin-top: .2rem; border-radius: 50% 50% 50% 50% / 35% 35% 65% 65%;
     background: linear-gradient(#072116 22%, currentColor 22%); box-shadow: 0 .25rem .7rem .15rem currentColor;
-    animation: twinkle 1.1s ease-in-out infinite alternate;
+    animation: twinkle 1.1s ease-in-out infinite alternate; cursor: pointer; pointer-events: auto;
   }
   #lights i::before { content: ''; position: absolute; bottom: 100%; left: calc(50% - 1px); width: 2px; height: 1rem; background: #072116; }
+  #lights i::after { content: ''; position: absolute; inset: -.6rem -.4rem; } /* a tap target bigger than the bulb */
   #lights i:nth-child(4n+1), #lights i:nth-child(4n+2) { margin-top: .8rem; }
   #lights i:nth-child(5n+1) { color: #ff3b3b; }
   #lights i:nth-child(5n+2) { color: #ffd23b; animation-delay: -.3s; }
   #lights i:nth-child(5n+3) { color: #3bdc6a; animation-delay: -.6s; }
   #lights i:nth-child(5n+4) { color: #45b0ff; animation-delay: -.9s; }
   #lights i:nth-child(5n) { color: #ff6bd6; animation-delay: -1.2s; }
+  #lights i.pop { animation: pop 5s; }
 
   #snow { position: fixed; inset: 0; z-index: 3; width: 100%; height: 100%; pointer-events: none; }
   #sleigh { position: fixed; top: 16vh; left: 100%; z-index: 4; font-size: 2.6rem; white-space: nowrap; pointer-events: none; }
@@ -151,6 +153,10 @@
   @keyframes wiggle { 25% { rotate: -4deg; } 75% { rotate: 4deg; } }
   @keyframes twinkle { from { opacity: .35; box-shadow: none; } to { opacity: 1; } }
   @keyframes rave { to { filter: hue-rotate(3turn) brightness(1.6); } }
+  @keyframes pop {
+    3% { color: #fff; transform: scale(2.4); box-shadow: 0 0 2rem 1rem #fff; }
+    5%, 92% { color: transparent; transform: none; box-shadow: none; }
+  }
   @keyframes fly { 50% { translate: 0 -2.5rem; } to { transform: translateX(calc(-100vw - 100%)); } }
   @keyframes swing { from { transform: rotate(-8deg); } to { transform: rotate(8deg); } }
   @keyframes scream {
@@ -261,6 +267,8 @@ const TUNES = {
   sad: [[392, 2.5], [370, 2.5], [349, 2.5], [330, 7]],
   buzz: [[156, 1.5], [110, 4]],
   scream: [[600, 1, 1150], [1150, 6, 760]],
+  boom: [[150, 1.5, 40]],
+  tinkle: [[2637, .5], [3520, .5], [2794, .5], [3951, 2]],
 };
 let ac;
 let muted = localStorage.xmasMute === '1';
@@ -287,6 +295,26 @@ function play(tune, wave = 'triangle') {
 }
 // Browsers only let sound start from a tap or key press; later tunes play after a network round trip.
 for (const type of ['click', 'keydown']) addEventListener(type, () => (ac ||= new AudioContext()).resume(), { once: true });
+
+let noise;
+// An exploding fairy light: a low boom, a crack of white noise, then glass tinkling down.
+function bang() {
+  if (muted) return;
+  ac ||= new AudioContext();
+  if (!noise) {
+    noise = ac.createBuffer(1, ac.sampleRate / 2, ac.sampleRate);
+    const data = noise.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length) ** 4;
+  }
+  const crack = ac.createBufferSource();
+  const gain = ac.createGain();
+  crack.buffer = noise;
+  gain.gain.value = .5;
+  crack.connect(gain).connect(ac.destination);
+  crack.start();
+  play(TUNES.boom, 'sine');
+  play(TUNES.tinkle, 'sine');
+}
 
 // Snow and confetti share one full-screen canvas.
 const canvas = $('snow');
@@ -317,6 +345,20 @@ function burst(x, y, count = 26) {
       size: 14 + Math.random() * 16, glyph: GLYPHS[i % GLYPHS.length], life: 80 + Math.random() * 50,
     });
   }
+}
+
+// A fairy light blowing up: a 💥, glass shards in the bulb's own colour and a little confetti.
+function shatter(x, y, color) {
+  if (calm) return;
+  for (let i = 0; i < 18; i++) {
+    const angle = Math.random() * 6.3;
+    const speed = 2 + Math.random() * 6;
+    bits.push({
+      x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, rot: angle, spin: (Math.random() - .5) * .6,
+      size: 5 + Math.random() * 8, color, life: 50 + Math.random() * 40,
+    });
+  }
+  burst(x, y, 8);
 }
 
 function frame() {
@@ -357,8 +399,18 @@ function frame() {
     ctx.translate(b.x, b.y);
     ctx.rotate(b.rot);
     ctx.globalAlpha = Math.min(1, b.life / 25);
-    ctx.font = `${b.size}px serif`;
-    ctx.fillText(b.glyph, -b.size / 2, b.size / 3);
+    if (b.color) {
+      // A shard of glass.
+      ctx.fillStyle = b.color;
+      ctx.beginPath();
+      ctx.moveTo(-b.size / 2, -b.size / 3);
+      ctx.lineTo(b.size / 2, 0);
+      ctx.lineTo(-b.size / 4, b.size / 2);
+      ctx.fill();
+    } else {
+      ctx.font = `${b.size}px serif`;
+      ctx.fillText(b.glyph, -b.size / 2, b.size / 3);
+    }
     ctx.restore();
   }
   requestAnimationFrame(frame);
@@ -412,6 +464,16 @@ $('mute').onclick = () => {
 showMute();
 
 $('lights').append(...Array.from({ length: 28 }, () => el('i')));
+// A clicked fairy light blows up, lies dark for a few seconds, then screws itself back in.
+// Only the bulbs take clicks (the bar ignores the pointer), so the target is always a bulb.
+$('lights').onclick = e => {
+  const bulb = e.target;
+  if (bulb.classList.contains('pop')) return;
+  shatter(...centre(bulb), getComputedStyle(bulb).color);
+  flash(bulb, 'pop');
+  flash($('kevin'), 'scream');
+  bang();
+};
 
 // One span per letter so each can bob on its own.
 $('title').replaceChildren(...[...$('title').textContent].map((letter, i) => {
